@@ -1,7 +1,10 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Read-only Hyper-V CSV storage allocation audit.
+Read-only Hyper-V CSV storage allocation audit (v2).
+Default reserve: 25 percent. Fixed and dynamic disks counted at maximum virtual size.
+Non-CSV physical disks are inventoried separately and flagged for review.
+Projected capacity assumes growth of dynamic base disks only; checkpoint growth is excluded.
 .DESCRIPTION
 Inventories registered VMs on every cluster node, including powered-off VMs.
 Counts virtual capacity once per base disk and reports checkpoint chains separately.
@@ -14,7 +17,7 @@ All GB/TB values use binary units. No guest filesystem or SAN thin-pool inspecti
 param(
     [string]$ClusterName,
     [string]$OutputPath = '.\ClusterStorageReports',
-    [ValidateRange(1,99)][int]$LowFreePercent = 15
+    [ValidateRange(1,99)][int]$LowFreePercent = 25
 )
 $ErrorActionPreference = 'Stop'
 Import-Module FailoverClusters
@@ -42,6 +45,15 @@ $seenVM = @{}
 function Add-Issue($Node,$VM,$Path,$Message) {
     $issues.Add([pscustomobject]@{Node=$Node; VM=$VM; Path=$Path; Message=$Message})
     Write-Warning "$Node $VM $Path : $Message"
+}
+$csvNames = @(Get-ClusterSharedVolume -Cluster $cluster.Name | Select-Object -ExpandProperty Name)
+$nonCsvDisks = @(Get-ClusterResource -Cluster $cluster.Name | Where-Object {
+    [string]$_.ResourceType -eq 'Physical Disk' -and $_.Name -notin $csvNames
+} | ForEach-Object {
+    [pscustomobject]@{Cluster=$cluster.Name; Name=$_.Name; State=[string]$_.State; OwnerGroup=[string]$_.OwnerGroup; OwnerNode=[string]$_.OwnerNode}
+})
+foreach ($resource in $nonCsvDisks) {
+    Add-Issue $resource.OwnerNode '' $resource.Name 'Non-CSV physical disk detected; may be witness, available storage or workload disk. Capacity not included in CSV report.'
 }
 function Find-Volume([string]$Path) {
     if (-not $Path) { return }
@@ -109,7 +121,7 @@ foreach ($node in $nodes) {
                 $attachments.Add([pscustomobject]@{
                     VM=$vm.Name; VMId=$id; Host=$hostName; VMState=[string]$vm.State
                     DiskPath=$leaf.Path; DiskType=$leaf.Type; LeafVolume=$leaf.VolumePath
-                    BasePath=$base.Path; AllocationVolume=$base.VolumePath
+                    BasePath=$base.Path; BaseDiskType=$base.Type; AllocationVolume=$base.VolumePath
                     AllocatedBytes=$leaf.Size; AllocatedTB=(To-TB $leaf.Size)
                     LeafFileTB=(To-TB $leaf.FileSize); ChainFileTB=(To-TB (($chain | Measure-Object FileSize -Sum).Sum))
                     CheckpointOrDifferencing=($chain.Count -gt 1); BaseCounted=$counted
@@ -122,6 +134,8 @@ $summary = @(foreach ($vol in $volumes) {
     $baseDisks = @($bases.Values | Where-Object VolumePath -eq $vol.Path)
     $volumeFiles = @($files.Values | Where-Object VolumePath -eq $vol.Path)
     $allocated = [double](($baseDisks | Measure-Object Size -Sum).Sum)
+    $fixedAllocated = [double](($baseDisks | Where-Object Type -eq 'Fixed' | Measure-Object Size -Sum).Sum)
+    $dynamicAllocated = [double](($baseDisks | Where-Object Type -eq 'Dynamic' | Measure-Object Size -Sum).Sum)
     $fileBytes = [double](($volumeFiles | Measure-Object FileSize -Sum).Sum)
     $growth = [double]0
     foreach ($base in $baseDisks) {
@@ -132,7 +146,13 @@ $summary = @(foreach ($vol in $volumes) {
     $pctFree = if ($valid) { [math]::Round(100 * $vol.Free / $vol.Total,2) }
     $pctAllocated = if ($valid) { [math]::Round(100 * $allocated / $vol.Total,2) }
     $projectedFree = if ($valid) { $vol.Free - $growth }
-    $risk = if (-not $valid) {'UNKNOWN'} elseif ($allocated -gt $vol.Total -or $projectedFree -lt 0) {'OVERCOMMITTED'} elseif ($pctFree -lt $LowFreePercent) {'LOW FREE'} else {'OK - measured only'}
+    $reserve = if ($valid) { [double]$vol.Total * $LowFreePercent / 100 }
+    $maxAllocation = if ($valid) { $vol.Total - $reserve }
+    $projectedPct = if ($valid) { [math]::Round(100 * $projectedFree / $vol.Total,2) }
+    $currentRisk = if (-not $valid) {'UNKNOWN'} elseif ($vol.Free -lt $reserve) {'LOW FREE'} else {'OK'}
+    $projectedRisk = if (-not $valid) {'UNKNOWN'} elseif ($projectedFree -lt 0) {'OVERCOMMITTED'} elseif ($projectedFree -lt $reserve) {'BELOW RESERVE'} else {'OK - estimated'}
+    $allocationRisk = if (-not $valid) {'UNKNOWN'} elseif ($allocated -gt $vol.Total) {'OVERCOMMITTED'} elseif ($allocated -gt $maxAllocation) {'ABOVE ALLOCATION LIMIT'} else {'OK'}
+    $risk = if (-not $valid) {'UNKNOWN'} elseif ($allocated -gt $vol.Total -or $projectedFree -lt 0) {'OVERCOMMITTED'} elseif ($vol.Free -lt $reserve) {'LOW FREE'} elseif ($projectedFree -lt $reserve -or $allocated -gt $maxAllocation) {'AT RISK'} else {'OK - measured only'}
     [pscustomobject]@{
         Cluster=$cluster.Name; Volume=$vol.Name; Path=$vol.Path; State=$vol.State
         TotalTB=if ($valid) {To-TB $vol.Total}
@@ -141,12 +161,25 @@ $summary = @(foreach ($vol in $volumes) {
         FreePercent=$pctFree
         VMCount=@($attachments | Where-Object { $_.AllocationVolume -eq $vol.Path -or $_.LeafVolume -eq $vol.Path } | Select-Object -ExpandProperty VMId -Unique).Count
         BaseDiskCount=$baseDisks.Count
+        FixedAllocatedTB=To-TB $fixedAllocated
+        DynamicAllocatedTB=To-TB $dynamicAllocated
+        OtherAllocatedTB=To-TB ($allocated-$fixedAllocated-$dynamicAllocated)
         AllocatedTB=To-TB $allocated
+        RequiredFreePercent=$LowFreePercent
+        RequiredFreeTB=if ($valid) {To-TB $reserve}
+        RecommendedMaxAllocationTB=if ($valid) {To-TB $maxAllocation}
+        AboveAllocationLimitTB=if ($valid) {To-TB ([math]::Max(0,$allocated-$maxAllocation))}
+        CurrentReserveShortfallTB=if ($valid) {To-TB ([math]::Max(0,$reserve-$vol.Free))}
         AllocatedPercent=$pctAllocated
         OverallocatedTB=if ($valid) {To-TB ([math]::Max(0,$allocated-$vol.Total))}
         KnownVHDFileTB=To-TB $fileBytes
         DynamicBaseGrowthTB=To-TB $growth
         ProjectedFreeTB=if ($valid) {To-TB $projectedFree}
+        ProjectedFreePercent=$projectedPct
+        ProjectedReserveShortfallTB=if ($valid) {To-TB ([math]::Max(0,$reserve-$projectedFree))}
+        CurrentRisk=$currentRisk
+        AllocationRisk=$allocationRisk
+        ProjectedRisk=$projectedRisk
         Risk=$risk
     }
 })
@@ -160,7 +193,9 @@ $attachments | Export-Csv (Join-Path $folder 'VMDiskDetail.csv') -NoTypeInformat
 $files.Values | Export-Csv (Join-Path $folder 'VHDFileInventory.csv') -NoTypeInformation -Encoding UTF8
 if ($issues.Count) { $issues | Export-Csv (Join-Path $folder 'AuditWarnings.csv') -NoTypeInformation -Encoding UTF8 }
 else { 'Node,VM,Path,Message' | Set-Content (Join-Path $folder 'AuditWarnings.csv') -Encoding UTF8 }
-$summary | Sort-Object AllocatedPercent -Descending | Format-Table Volume,TotalTB,FreeTB,AllocatedTB,AllocatedPercent,ProjectedFreeTB,Risk -AutoSize
+if ($nonCsvDisks.Count) { $nonCsvDisks | Export-Csv (Join-Path $folder 'NonCSVClusterDisks.csv') -NoTypeInformation -Encoding UTF8 }
+else { 'Cluster,Name,State,OwnerGroup,OwnerNode' | Set-Content (Join-Path $folder 'NonCSVClusterDisks.csv') -Encoding UTF8 }
+$summary | Sort-Object AllocatedPercent -Descending | Format-Table Volume,TotalTB,FreePercent,AllocatedTB,AllocatedPercent,ProjectedFreePercent,Risk -AutoSize
 Write-Host "Reports: $folder"
 Write-Host "VMs inventoried: $($seenVM.Count); warnings: $($issues.Count)"
 if ($issues.Count) { Write-Warning 'Review AuditWarnings.csv before relying on capacity totals.' }
