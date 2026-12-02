@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Read-only Hyper-V CSV storage allocation audit (v2.3.1).
+Read-only Hyper-V CSV storage allocation audit (v2.3.2).
 Default reserve: 25 percent. Fixed and dynamic disks counted at maximum virtual size.
 Non-CSV physical disks are inventoried separately and flagged for review.
 Projected capacity assumes growth of dynamic base disks only; checkpoint growth is excluded.
@@ -258,9 +258,10 @@ if ($issues.Count) { $issues | Export-Csv (Join-Path $folder 'AuditWarnings.csv'
 else { 'Node,VM,Path,Message' | Set-Content (Join-Path $folder 'AuditWarnings.csv') -Encoding UTF8 }
 if ($nonCsvDisks.Count) { $nonCsvDisks | Export-Csv (Join-Path $folder 'NonCSVClusterDisks.csv') -NoTypeInformation -Encoding UTF8 }
 else { 'Cluster,Name,State,OwnerGroup,OwnerNode,IsQuorumWitness' | Set-Content (Join-Path $folder 'NonCSVClusterDisks.csv') -Encoding UTF8 }
+Write-Host "Generating VM storage summary..."
 # VM/volume report: shared files are counted once per VM, not additive across VMs.
 $vmSummary = @(foreach ($group in ($vmFiles.Values | Where-Object {$_.File.VolumePath} | Group-Object VMId, {$_.File.VolumePath})) {
-    $items = @($group.Group)
+    $items = @($group.Group | ForEach-Object { $_ })
     $vpath = $items[0].File.VolumePath
     $vmid = $items[0].VMId
     $attachedBases = @($attachments | Where-Object {$_.VMId -eq $vmid -and $_.AllocationVolume -eq $vpath} | Select-Object -ExpandProperty BasePath -Unique)
@@ -281,13 +282,15 @@ $vmSummary = @(foreach ($group in ($vmFiles.Values | Where-Object {$_.File.Volum
 })
 function Export-Report($Rows,$Name,$Header) {
     $dest = Join-Path $folder $Name
-    if (@($Rows).Count -gt 0) { $Rows | Export-Csv $dest -NoTypeInformation -Encoding UTF8 }
+    if ($null -ne $Rows -and $Rows.Count -gt 0) { $Rows | Export-Csv $dest -NoTypeInformation -Encoding UTF8 }
     else { $Header | Set-Content $dest -Encoding UTF8 }
 }
+Write-Host "Exporting detailed reports..."
 Export-Report $vmSummary 'VMStorageSummary.csv' 'VM,VMId,VolumePath,BaseDiskCount,AllocatedTB,CurrentFileTB,PotentialBaseGrowthTB,DifferencingFileCount,DifferencingFileTB,SharedFilesMayOverlap'
-Export-Report $checkpointRows 'CheckpointDetail.csv' 'VM,VMId,Host,CheckpointId,Name,Type,Created,AgeDays,VolumePath'
+Export-Report ($checkpointRows.ToArray()) 'CheckpointDetail.csv' 'VM,VMId,Host,CheckpointId,Name,Type,Created,AgeDays,VolumePath'
 Export-Report @($files.Values | Where-Object Type -eq 'Differencing') 'CheckpointDiskInventory.csv' 'Path,VolumePath,Type,Size,FileSize'
-Export-Report $passThrough 'PassThroughDiskCandidates.csv' 'VM,Host,DiskNumber,ControllerType,ControllerNumber,ControllerLocation'
+Export-Report ($passThrough.ToArray()) 'PassThroughDiskCandidates.csv' 'VM,Host,DiskNumber,ControllerType,ControllerNumber,ControllerLocation'
+Write-Host "Generating cluster totals..."
 $onlineVolumes = @($summary | Where-Object {$null -ne $_.TotalTB})
 $clusterSummary = [pscustomobject]@{
     Cluster=$cluster.Name; VMCount=$seenVM.Count; VolumeCount=$summary.Count
@@ -301,6 +304,7 @@ $clusterSummary = [pscustomobject]@{
     WarningCount=$issues.Count
 }
 $clusterSummary | Export-Csv (Join-Path $folder 'ClusterSummary.csv') -NoTypeInformation -Encoding UTF8
+Write-Host "Generating HTML dashboard..."
 # Standalone HTML: actual usage and allocation are separate bars; no external scripts.
 function Html($Value) { [System.Net.WebUtility]::HtmlEncode([string]$Value) }
 function Bar([double]$Percent,[string]$Color) {
