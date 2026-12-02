@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Read-only Hyper-V CSV storage allocation audit (v2.1).
+Read-only Hyper-V CSV storage allocation audit (v2.2).
 Default reserve: 25 percent. Fixed and dynamic disks counted at maximum virtual size.
 Non-CSV physical disks are inventoried separately and flagged for review.
 Projected capacity assumes growth of dynamic base disks only; checkpoint growth is excluded.
@@ -139,7 +139,7 @@ $summary = @(foreach ($vol in $volumes) {
     $fileBytes = [double](($volumeFiles | Measure-Object FileSize -Sum).Sum)
     $growth = [double]0
     foreach ($base in $baseDisks) {
-        if ($base.Type -eq 'Dynamic') { $growth += [math]::Max(0,($base.Size - $base.FileSize)) }
+        if ($base.Type -eq 'Dynamic') { $growth += [math]::Max([double]0, [double](($base.Size - $base.FileSize))) }
     }
     $valid = ($vol.Total -gt 0 -and $null -ne $vol.Free -and $vol.State -eq 'Online')
     if (-not $valid) { Add-Issue '' '' $vol.Path 'CSV capacity unavailable or volume not online.' }
@@ -168,15 +168,15 @@ $summary = @(foreach ($vol in $volumes) {
         RequiredFreePercent=$LowFreePercent
         RequiredFreeTB=$(if ($valid) {To-TB $reserve})
         RecommendedMaxAllocationTB=$(if ($valid) {To-TB $maxAllocation})
-        AboveAllocationLimitTB=$(if ($valid) {To-TB ([math]::Max(0,$allocated-$maxAllocation))})
-        CurrentReserveShortfallTB=$(if ($valid) {To-TB ([math]::Max(0,$reserve-$vol.Free))})
+        AboveAllocationLimitTB=$(if ($valid) {To-TB ([math]::Max([double]0, [double]($allocated-$maxAllocation)))})
+        CurrentReserveShortfallTB=$(if ($valid) {To-TB ([math]::Max([double]0, [double]($reserve-$vol.Free)))})
         AllocatedPercent=$pctAllocated
-        OverallocatedTB=$(if ($valid) {To-TB ([math]::Max(0,$allocated-$vol.Total))})
+        OverallocatedTB=$(if ($valid) {To-TB ([math]::Max([double]0, [double]($allocated-$vol.Total)))})
         KnownVHDFileTB=To-TB $fileBytes
         DynamicBaseGrowthTB=To-TB $growth
         ProjectedFreeTB=$(if ($valid) {To-TB $projectedFree})
         ProjectedFreePercent=$projectedPct
-        ProjectedReserveShortfallTB=$(if ($valid) {To-TB ([math]::Max(0,$reserve-$projectedFree))})
+        ProjectedReserveShortfallTB=$(if ($valid) {To-TB ([math]::Max([double]0, [double]($reserve-$projectedFree)))})
         CurrentRisk=$currentRisk
         AllocationRisk=$allocationRisk
         ProjectedRisk=$projectedRisk
