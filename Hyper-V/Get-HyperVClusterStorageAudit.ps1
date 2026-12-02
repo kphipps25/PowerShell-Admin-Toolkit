@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Read-only Hyper-V CSV storage allocation audit (v2).
+Read-only Hyper-V CSV storage allocation audit (v2.1).
 Default reserve: 25 percent. Fixed and dynamic disks counted at maximum virtual size.
 Non-CSV physical disks are inventoried separately and flagged for review.
 Projected capacity assumes growth of dynamic base disks only; checkpoint growth is excluded.
@@ -92,7 +92,7 @@ foreach ($node in $nodes) {
                     $vol = Find-Volume $vhd.Path
                     $entry = [pscustomobject]@{
                         Path = $vhd.Path
-                        VolumePath = if ($vol) { $vol.Path } else { '' }
+                        VolumePath = $(if ($vol) { $vol.Path } else { '' })
                         Type = [string]$vhd.VhdType
                         Size = [long]$vhd.Size
                         FileSize = [long]$vhd.FileSize
@@ -155,9 +155,9 @@ $summary = @(foreach ($vol in $volumes) {
     $risk = if (-not $valid) {'UNKNOWN'} elseif ($allocated -gt $vol.Total -or $projectedFree -lt 0) {'OVERCOMMITTED'} elseif ($vol.Free -lt $reserve) {'LOW FREE'} elseif ($projectedFree -lt $reserve -or $allocated -gt $maxAllocation) {'AT RISK'} else {'OK - measured only'}
     [pscustomobject]@{
         Cluster=$cluster.Name; Volume=$vol.Name; Path=$vol.Path; State=$vol.State
-        TotalTB=if ($valid) {To-TB $vol.Total}
-        FreeTB=if ($valid) {To-TB $vol.Free}
-        UsedTB=if ($valid) {To-TB ($vol.Total-$vol.Free)}
+        TotalTB=$(if ($valid) {To-TB $vol.Total})
+        FreeTB=$(if ($valid) {To-TB $vol.Free})
+        UsedTB=$(if ($valid) {To-TB ($vol.Total-$vol.Free)})
         FreePercent=$pctFree
         VMCount=@($attachments | Where-Object { $_.AllocationVolume -eq $vol.Path -or $_.LeafVolume -eq $vol.Path } | Select-Object -ExpandProperty VMId -Unique).Count
         BaseDiskCount=$baseDisks.Count
@@ -166,17 +166,17 @@ $summary = @(foreach ($vol in $volumes) {
         OtherAllocatedTB=To-TB ($allocated-$fixedAllocated-$dynamicAllocated)
         AllocatedTB=To-TB $allocated
         RequiredFreePercent=$LowFreePercent
-        RequiredFreeTB=if ($valid) {To-TB $reserve}
-        RecommendedMaxAllocationTB=if ($valid) {To-TB $maxAllocation}
-        AboveAllocationLimitTB=if ($valid) {To-TB ([math]::Max(0,$allocated-$maxAllocation))}
-        CurrentReserveShortfallTB=if ($valid) {To-TB ([math]::Max(0,$reserve-$vol.Free))}
+        RequiredFreeTB=$(if ($valid) {To-TB $reserve})
+        RecommendedMaxAllocationTB=$(if ($valid) {To-TB $maxAllocation})
+        AboveAllocationLimitTB=$(if ($valid) {To-TB ([math]::Max(0,$allocated-$maxAllocation))})
+        CurrentReserveShortfallTB=$(if ($valid) {To-TB ([math]::Max(0,$reserve-$vol.Free))})
         AllocatedPercent=$pctAllocated
-        OverallocatedTB=if ($valid) {To-TB ([math]::Max(0,$allocated-$vol.Total))}
+        OverallocatedTB=$(if ($valid) {To-TB ([math]::Max(0,$allocated-$vol.Total))})
         KnownVHDFileTB=To-TB $fileBytes
         DynamicBaseGrowthTB=To-TB $growth
-        ProjectedFreeTB=if ($valid) {To-TB $projectedFree}
+        ProjectedFreeTB=$(if ($valid) {To-TB $projectedFree})
         ProjectedFreePercent=$projectedPct
-        ProjectedReserveShortfallTB=if ($valid) {To-TB ([math]::Max(0,$reserve-$projectedFree))}
+        ProjectedReserveShortfallTB=$(if ($valid) {To-TB ([math]::Max(0,$reserve-$projectedFree))})
         CurrentRisk=$currentRisk
         AllocationRisk=$allocationRisk
         ProjectedRisk=$projectedRisk
