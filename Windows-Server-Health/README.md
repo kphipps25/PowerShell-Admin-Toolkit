@@ -1,6 +1,6 @@
 # Windows Server Health Audit
 
-Version 0.1 — pilot release. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
+Version 0.2 — enhanced pilot release. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
 
 ## Quick start
 
@@ -31,4 +31,10 @@ Correlate affected hosts with healthy controls: hypervisor, datastore/LUN, datac
 
 Pilot on one known affected and one healthy host; confirm access, output, runtime and counts against local logs. Then expand by OU or small batches. Schedule deep scans only during approved periods. Keep CSVs and logs in approved internal storage; never upload production reports or credentials to this public repository.
 
-No live Windows testing performed for this initial release.
+Version 0.1 basic collection was validated on one affected Windows Server 2019 host. Version 0.2 and remote ScanHealth still require live Windows validation.
+
+## Version 0.2
+
+Download all three scripts together (the patch-history helper now supports IncludeSuccess). Default retention target is 365 days; override with -RetentionDays 180. Reports include CriticalServers.csv, DeepScanCandidates.csv and ManagementSummary.csv. A console summary groups hosts by health status.
+
+Critical means DISM reports corruption or retained corruption-related update failures coexist with stale hotfix evidence or a latest unsuccessful installation. Warning covers other observed risk indicators; Unknown covers incomplete evidence unless Critical applies. No Issues Detected is not certification of health. Historical error codes can represent resolved failures; the report is triage, not proof of ongoing corruption. English DISM output recognition may not work on localized hosts. ScanHealth is never automatically triggered. ConsecutiveFailures counts newest retained installation outcomes until the first successful install, within the requested lookback; includes partial and aborted attempts and may be a lower bound, not necessarily failures of one KB. First/last failure dates are only within retained history and lookback. RetentionDays measures observed log age rather than guaranteed capacity; recently built or quiet systems can trigger warnings. No GPO changes are made.
