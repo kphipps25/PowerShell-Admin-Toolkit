@@ -32,6 +32,28 @@ Version 0.5 — diagnostic levels pilot. Windows PowerShell 5.1, elevated author
 
 Standard is the default for routine audits. Deep is for suspected OS corruption. Comprehensive is intended for targeted troubleshooting during an approved low-activity window. No mode initiates repairs or reboots.
 
+## What the columns mean
+
+| Column | What it evaluates |
+|---|---|
+| `HealthStatus` | Overall server health, combining OS, patching, storage and event log retention findings, including incomplete diagnostic evidence. |
+| `OSHealth` | OS corruption indicators from DISM, registry-related errors, CBS/DISM logs, SFC and other applicable OS diagnostics. |
+| `StorageHealth` | Selected storage-related warning/error events, recent event frequency and available log coverage. |
+| `PatchHealth` | Patch age, recorded installation failures and pending reboot indicators. Not a substitute for SCCM compliance reporting. |
+| `RetentionHealth` | Available System and Application event log history compared with the configured retention target. |
+| `ComponentStoreStatus` | DISM component store assessment, distinguishing unverified corruption flags, scan findings, registry errors and unknown results. |
+| `DismMode` | Whether DISM CheckHealth or ScanHealth was executed. |
+ 
+### DISM command by diagnostic level
+
+| Diagnostic level | DISM command |
+|---|---|
+| Standard (default) | `DISM /Online /Cleanup-Image /CheckHealth` |
+| Deep | `DISM /Online /Cleanup-Image /ScanHealth` |
+| Comprehensive | `DISM /Online /Cleanup-Image /ScanHealth` |
+
+HealthStatus is the overall classification; OSHealth is one category within that assessment. Neither column represents a specific DISM command. For example, a server can have OSHealth = No Issues Detected, StorageHealth = Warning and HealthStatus = Warning. A successful CheckHealth does not prove the component store is free of corruption. Review ComponentStoreStatus, DismMode, DismExitCode and DismOutput for the underlying DISM evidence.
+
 ## Quick start
 
 Keep all three scripts in the same directory. From an administrative jump box:
