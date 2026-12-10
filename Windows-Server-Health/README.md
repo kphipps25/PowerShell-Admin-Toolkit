@@ -1,6 +1,6 @@
 # Windows Server Health Audit
 
-Version 0.4 — date-scoped storage trends pilot. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
+Version 0.5 — diagnostic levels pilot. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
 
 ## Quick start
 
@@ -66,3 +66,16 @@ Dates above are examples, not assumed migration dates. Use actual cutover dates 
 MonthlyStorageTrend.csv includes per-host monthly storage warning/error counts, disk 51/153 separately, coverage start/end and days, partial-month marker, and optional before/after/mixed migration period. Zero counts are generated only for months within observed retained coverage on successfully collected hosts; missing months mean unavailable evidence, not zero. Coverage describes the observed log window, not proof that all events were retained. StorageHealth.csv also shows requested and available event window and before/after counts where available. Counts are lower bounds if logs rolled over. Recent storage counts and classifications use only the selected event window; short windows without evidence remain Unknown where applicable. Use the same cutoffs and comparable coverage for comparisons. 
 
 No remediation or storage changes. Download all three scripts together. Version 0.4 has not been executed on live Windows by the authoring assistant; pilot on a single host before a cluster-wide run.
+
+## Version 0.5 diagnostic levels
+
+    .\Get-WindowsServerHealth.ps1 -ComputerName SERVER01 -Standard
+    .\Get-WindowsServerHealth.ps1 -ComputerName SERVER01 -Deep
+    .\Get-WindowsServerHealth.ps1 -ComputerName SERVER01 -Comprehensive
+    .\Get-WindowsServerHealth.ps1 -ClusterName CLUSTER01 -Standard
+
+Standard is default. Choose one level. Legacy -ScanHealth still performs DISM ScanHealth with standard evidence collection; Deep adds SFC /verifyonly, up to three uncompressed historical CBS logs, and SCCM WUAHandler/UpdatesHandler logs. Comprehensive includes Deep plus CHKDSK without repair switches, winmgmt /verifyrepository and pnputil /enum-drivers. CHKDSK /scan is deliberately omitted because online NTFS scanning may perform self-healing; live read-only CHKDSK can report transient inconsistencies. No repair, reboot or policy change is requested. Use approved low-activity windows for Deep and Comprehensive; run on one server first. 
+
+Standard also reads current CBS.log and DISM.log and selected Kernel-General registry warning/error events. Log reads are bounded to the last 10,000 lines per file by default (-LogTailLines); up to 200 matching lines per file are exported. Compressed archives are not extracted. Historical log matches are warning evidence only, not proof of active corruption. Registry events are a limited indicator, not hive integrity verification. SFC output is interpreted in English and unknown results stay unknown. Driver enumeration is not a full integrity test. DiagnosticChecks.csv records output and status; CorruptionEvidence.csv includes matched lines. Missing logs are recorded as unavailable; zero matches are not proof of health. Keep outputs internal. Existing storage date filters and reports remain available; StartDate does not filter servicing log tails or registry event lookback.
+
+Version 0.5 has not been parser-tested or executed on live Windows by the authoring assistant. Pilot before wider use.
