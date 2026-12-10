@@ -1,6 +1,6 @@
 # Windows Server Health Audit
 
-Version 0.2 — enhanced pilot release. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
+Version 0.3 — cluster and storage triage pilot. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
 
 ## Quick start
 
@@ -31,10 +31,26 @@ Correlate affected hosts with healthy controls: hypervisor, datastore/LUN, datac
 
 Pilot on one known affected and one healthy host; confirm access, output, runtime and counts against local logs. Then expand by OU or small batches. Schedule deep scans only during approved periods. Keep CSVs and logs in approved internal storage; never upload production reports or credentials to this public repository.
 
-Version 0.1 basic collection was validated on one affected Windows Server 2019 host. Version 0.2 and remote ScanHealth still require live Windows validation.
+Version 0.1 basic collection was validated on one affected Windows Server 2019 host. Version 0.2 basic collection and critical classification were pilot-tested. Version 0.3 and remote ScanHealth require live Windows validation.
 
 ## Version 0.2
 
 Download all three scripts together (the patch-history helper now supports IncludeSuccess). Default retention target is 365 days; override with -RetentionDays 180. Reports include CriticalServers.csv, DeepScanCandidates.csv and ManagementSummary.csv. A console summary groups hosts by health status.
 
-Critical means DISM reports corruption or retained corruption-related update failures coexist with stale hotfix evidence or a latest unsuccessful installation. Warning covers other observed risk indicators; Unknown covers incomplete evidence unless Critical applies. No Issues Detected is not certification of health. Historical error codes can represent resolved failures; the report is triage, not proof of ongoing corruption. English DISM output recognition may not work on localized hosts. ScanHealth is never automatically triggered. ConsecutiveFailures counts newest retained installation outcomes until the first successful install, within the requested lookback; includes partial and aborted attempts and may be a lower bound, not necessarily failures of one KB. First/last failure dates are only within retained history and lookback. RetentionDays measures observed log age rather than guaranteed capacity; recently built or quiet systems can trigger warnings. No GPO changes are made.
+In version 0.2 (superseded by the rules below), Critical means DISM reports corruption or retained corruption-related update failures coexist with stale hotfix evidence or a latest unsuccessful installation. Warning covers other observed risk indicators; Unknown covers incomplete evidence unless Critical applies. No Issues Detected is not certification of health. Historical error codes can represent resolved failures; the report is triage, not proof of ongoing corruption. English DISM output recognition may not work on localized hosts. ScanHealth is never automatically triggered. ConsecutiveFailures counts newest retained installation outcomes until the first successful install, within the requested lookback; includes partial and aborted attempts and may be a lower bound, not necessarily failures of one KB. First/last failure dates are only within retained history and lookback. RetentionDays measures observed log age rather than guaranteed capacity; recently built or quiet systems can trigger warnings. No GPO changes are made.
+
+## Version 0.3
+
+    .\Get-WindowsServerHealth.ps1 -ClusterName CLUSTER01
+    .\Get-WindowsServerHealth.ps1 -ClusterName CLUSTER01 -StorageCritical24h 100
+    .\Get-WindowsServerHealth.ps1 -ComputerName SERVER01 -ScanHealth
+
+Cluster discovery requires FailoverClusters module on the jump box (Windows PowerShell 5.1), connectivity and permissions. All returned nodes are audited sequentially, including unreachable nodes which are reported Unknown. Download all three scripts together.
+
+Separate OSHealth, PatchHealth, StorageHealth, RetentionHealth and overall HealthStatus. A CheckHealth repairable flag is a warning until ScanHealth confirms it; explicit registry errors, non-repairable reports, or strong unresolved update corruption evidence remain critical. A successful clean ScanHealth does not override other health evidence. Patch age uses calendar days (same day = 0).
+
+StorageHealth.csv reports warning/error storage events over retained history and last 24h/7d/30d, first/last date and best-effort device strings from English messages. Informational NTFS events are excluded from storage warning counts but retained in SystemEvents.csv. Critical defaults to 100 qualifying events within 24h (configurable heuristic, not a vendor failure threshold); Warning for other events within 30 days. Historical events outside 30 days alone do not raise severity. Unknown if insufficient history for a clean 30-day assessment. Counts may be lower bounds when lookback or retention is short. UnexpectedRestartEvents counts event records, not distinct incidents. Disk identifiers are historical and can change after reboot; map to actual disks/LUNs separately. A resolved incident may still trigger a recent warning or critical alert until its events age out; review with storage team. No automated disk or storage actions.
+
+EventSummary.csv groups events by server/provider/ID/level with first/last dates. PatchErrorSummary.csv groups HRESULTs across servers. ManagementSummary.csv includes separate statuses and recent storage counts. Do not infer shared root cause solely from matching event IDs.
+
+No live execution of version 0.3 has been performed by the authoring assistant.
