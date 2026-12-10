@@ -7,6 +7,8 @@ Inventory Windows server health over PowerShell remoting; no automatic remediati
 param(
     [string[]]$ComputerName,
     [string]$ClusterName,
+    [datetime]$StartDate=[datetime]::MinValue,
+    [datetime]$StorageMigrationDate=[datetime]::MinValue,
     [ValidateRange(1,1000000)][int]$StorageCritical24h=100,
     [string]$SearchBase,
     [ValidateRange(1,3650)][int]$Days=365,
@@ -16,6 +18,8 @@ param(
     [switch]$ScanHealth
 )
 $ErrorActionPreference='Stop'
+if ($StartDate -gt (Get-Date) -or $StorageMigrationDate -gt (Get-Date)) { throw 'Dates cannot be in the future.' }
+Write-Host 'Windows Server Health Audit v0.4'
 if ($ClusterName) {
     if ($ComputerName -or $SearchBase) { throw 'Use ClusterName alone, without ComputerName or SearchBase.' }
     Import-Module FailoverClusters
@@ -38,7 +42,7 @@ $patches=New-Object 'System.Collections.Generic.List[object]'
 $events=New-Object 'System.Collections.Generic.List[object]'
 $errors=New-Object 'System.Collections.Generic.List[object]'
 $remote={
-    param($days,$stale,$scan,$patchCode,$eventCode,$retention,$storageThreshold)
+    param($days,$stale,$scan,$patchCode,$eventCode,$retention,$storageThreshold,$eventStart,$migrationDate)
     $ErrorActionPreference='Stop'
     $h=[ordered]@{
         ComputerName=$env:COMPUTERNAME; Target=''; CollectedAt=Get-Date
@@ -59,6 +63,8 @@ $remote={
         StorageEventsTotal=$null; StorageEvents24h=$null; StorageEvents7d=$null; StorageEvents30d=$null
         StorageFirstEvent=$null; StorageLastEvent=$null; StorageDevices=''; StorageCoverageDays=$null
         UnexpectedRestartEvents=$null
+        EventWindowStart=$null; EventWindowEnd=$null; StorageCoverageStart=$null
+        StorageMigrationDate=$null; StorageBeforeMigration=$null; StorageAfterMigration=$null
     }
     $errs=New-Object 'System.Collections.Generic.List[object]'
     function RecordError($check,$message) {
@@ -135,9 +141,14 @@ $remote={
         $h.CorruptionErrorCodes=(@($bad | Select-Object -ExpandProperty HResult -Unique) -join ';')
     } catch { RecordError 'Update history' $_.Exception.Message }
     try {
-        $e=@(& ([scriptblock]::Create($eventCode)) -Days $days)
-        $h.EventCount=$e.Count
         $now=Get-Date
+        $h.EventWindowStart=if ($eventStart -ne [datetime]::MinValue) { $eventStart } else { $now.AddDays(-$days) }
+        $h.EventWindowEnd=$now
+        $e=@(& ([scriptblock]::Create($eventCode)) -Days $days -StartDate $h.EventWindowStart | Where-Object TimeCreated -le $now)
+        $h.EventCount=$e.Count
+        if ($null -ne $h.SystemLogOldest) {
+            $h.StorageCoverageStart=if ($h.SystemLogOldest -gt $h.EventWindowStart) { $h.SystemLogOldest } else { $h.EventWindowStart }
+        }
         $storage=@($e | Where-Object {
             $_.Provider -match 'disk|ntfs|stor|volmgr|partmgr|iastor|vhd|nvme' -and
             ($_.Level -in 1,2,3 -or ($_.Provider -eq 'disk' -and $_.ID -in 7,11,51,153,157))
@@ -146,7 +157,16 @@ $remote={
         $h.StorageEvents24h=@($storage | Where-Object TimeCreated -ge $now.AddHours(-24)).Count
         $h.StorageEvents7d=@($storage | Where-Object TimeCreated -ge $now.AddDays(-7)).Count
         $h.StorageEvents30d=@($storage | Where-Object TimeCreated -ge $now.AddDays(-30)).Count
-        if ($null -ne $h.SystemLogDays) { $h.StorageCoverageDays=[math]::Min($days,$h.SystemLogDays) }
+        if ($null -ne $h.StorageCoverageStart) { $h.StorageCoverageDays=[math]::Max(0,[math]::Floor(($now-$h.StorageCoverageStart).TotalDays)) }
+        if ($migrationDate -ne [datetime]::MinValue) {
+            $h.StorageMigrationDate=$migrationDate
+            if ($null -ne $h.StorageCoverageStart -and $h.StorageCoverageStart -lt $migrationDate) {
+                $h.StorageBeforeMigration=@($storage | Where-Object TimeCreated -lt $migrationDate).Count
+            }
+            if ($null -ne $h.StorageCoverageStart -and $now -ge $migrationDate) {
+                $h.StorageAfterMigration=@($storage | Where-Object TimeCreated -ge $migrationDate).Count
+            }
+        }
         $h.UnexpectedRestartEvents=@($e | Where-Object { ($_.ID -eq 41 -and $_.Provider -match 'Kernel-Power') -or ($_.ID -eq 6008 -and $_.Provider -eq 'EventLog') }).Count
         if ($storage.Count) {
             $h.StorageFirstEvent=$storage[0].TimeCreated
@@ -222,7 +242,7 @@ $remote={
 foreach ($target in $ComputerName) {
     Write-Host "Auditing $target"
     try {
-        $r=Invoke-Command -ComputerName $target -ScriptBlock $remote -ArgumentList $Days,$StaleDays,([bool]$ScanHealth),$patchCode,$eventCode,$RetentionDays,$StorageCritical24h
+        $r=Invoke-Command -ComputerName $target -ScriptBlock $remote -ArgumentList $Days,$StaleDays,([bool]$ScanHealth),$patchCode,$eventCode,$RetentionDays,$StorageCritical24h,$StartDate,$StorageMigrationDate
         $r.Health.Target=$target
         $health.Add($r.Health)
         foreach ($p in $r.Patches) { $patches.Add($p) }
@@ -234,7 +254,7 @@ foreach ($target in $ComputerName) {
     }
 }
 # Normalize columns even if first target fails.
-$columns='ComputerName','Target','CollectedAt','Status','OS','Build','Manufacturer','Model','LastBoot','FreeGB','LastHotfix','LastHotfixDate','PatchAgeDays','PatchStale','PendingReboot','CcmExecStatus','SystemLogOldest','UpdateHistoryOldest','ComponentsLastWrite','ComponentsBytes','DismMode','DismExitCode','DismOutput','PatchFailureCount','EventCount','CollectionErrors','HealthStatus','HealthReasons','RecommendedAction','DeepScanRecommended','UptimeDays','FirstPatchFailure','LastPatchFailure','ConsecutiveFailures','CorruptionErrorCount','CorruptionErrorCodes','LatestInstallResult','SystemLogMaxMB','SystemLogMode','SystemLogDays','ApplicationLogMaxMB','ApplicationLogMode','ApplicationLogDays','ApplicationLogOldest','RetentionWarning','ComponentStoreStatus','OSHealth','PatchHealth','StorageHealth','RetentionHealth','StorageEventsTotal','StorageEvents24h','StorageEvents7d','StorageEvents30d','StorageFirstEvent','StorageLastEvent','StorageDevices','StorageCoverageDays','UnexpectedRestartEvents'
+$columns='ComputerName','Target','CollectedAt','Status','OS','Build','Manufacturer','Model','LastBoot','FreeGB','LastHotfix','LastHotfixDate','PatchAgeDays','PatchStale','PendingReboot','CcmExecStatus','SystemLogOldest','UpdateHistoryOldest','ComponentsLastWrite','ComponentsBytes','DismMode','DismExitCode','DismOutput','PatchFailureCount','EventCount','CollectionErrors','HealthStatus','HealthReasons','RecommendedAction','DeepScanRecommended','UptimeDays','FirstPatchFailure','LastPatchFailure','ConsecutiveFailures','CorruptionErrorCount','CorruptionErrorCodes','LatestInstallResult','SystemLogMaxMB','SystemLogMode','SystemLogDays','ApplicationLogMaxMB','ApplicationLogMode','ApplicationLogDays','ApplicationLogOldest','RetentionWarning','ComponentStoreStatus','OSHealth','PatchHealth','StorageHealth','RetentionHealth','StorageEventsTotal','StorageEvents24h','StorageEvents7d','StorageEvents30d','StorageFirstEvent','StorageLastEvent','StorageDevices','StorageCoverageDays','UnexpectedRestartEvents','EventWindowStart','EventWindowEnd','StorageCoverageStart','StorageMigrationDate','StorageBeforeMigration','StorageAfterMigration'
 function Export-Report($items,$name,$fields) {
     $path=Join-Path $OutputPath $name
     if ($items.Count) { $items | Select-Object $fields | Export-Csv $path -NoTypeInformation -Encoding UTF8 }
@@ -248,7 +268,7 @@ Export-Report @($health | Where-Object HealthStatus -eq 'Critical') 'CriticalSer
 Export-Report @($health | Where-Object DeepScanRecommended -eq $true) 'DeepScanCandidates.csv' $columns
 $summary=@($health | Select-Object ComputerName,Target,HealthStatus,OSHealth,PatchHealth,StorageHealth,RetentionHealth,ComponentStoreStatus,PatchAgeDays,CorruptionErrorCount,StorageEvents24h,StorageEvents7d,StorageEvents30d,PendingReboot,SystemLogDays,ApplicationLogDays,HealthReasons,RecommendedAction)
 Export-Report $summary 'ManagementSummary.csv' @('ComputerName','Target','HealthStatus','OSHealth','PatchHealth','StorageHealth','RetentionHealth','ComponentStoreStatus','PatchAgeDays','CorruptionErrorCount','StorageEvents24h','StorageEvents7d','StorageEvents30d','PendingReboot','SystemLogDays','ApplicationLogDays','HealthReasons','RecommendedAction')
-$storageFields=@('ComputerName','Target','StorageHealth','StorageEventsTotal','StorageEvents24h','StorageEvents7d','StorageEvents30d','StorageFirstEvent','StorageLastEvent','StorageDevices','StorageCoverageDays','UnexpectedRestartEvents')
+$storageFields=@('ComputerName','Target','StorageHealth','StorageEventsTotal','StorageEvents24h','StorageEvents7d','StorageEvents30d','StorageFirstEvent','StorageLastEvent','StorageDevices','StorageCoverageDays','UnexpectedRestartEvents','EventWindowStart','EventWindowEnd','StorageCoverageStart','StorageMigrationDate','StorageBeforeMigration','StorageAfterMigration')
 Export-Report $health 'StorageHealth.csv' $storageFields
 $eventSummary=@($events | Group-Object ComputerName,Provider,ID,Level | ForEach-Object {
     $g=$_.Group | Sort-Object TimeCreated
@@ -259,6 +279,37 @@ $errorSummary=@($patches | Group-Object HResult | ForEach-Object {
     [pscustomobject]@{HResult=$_.Name; Count=$_.Count; ServerCount=@($_.Group | Select-Object -ExpandProperty ComputerName -Unique).Count; Servers=(@($_.Group | Select-Object -ExpandProperty ComputerName -Unique) -join ';')}
 })
 Export-Report $errorSummary 'PatchErrorSummary.csv' @('HResult','Count','ServerCount','Servers')
+# Monthly rows include zero counts only where a successful collection has observed coverage.
+# All counts are from selected storage warning/error events, not all system events.
+$storageEvents=@($events | Where-Object {
+    $_.Provider -match 'disk|ntfs|stor|volmgr|partmgr|iastor|vhd|nvme' -and
+    ($_.Level -in 1,2,3 -or ($_.Provider -eq 'disk' -and $_.ID -in 7,11,51,153,157))
+})
+$monthly=@(foreach ($hostRow in $health) {
+    if ($null -eq $hostRow.StorageEventsTotal -or $null -eq $hostRow.StorageCoverageStart -or $null -eq $hostRow.EventWindowEnd) { continue }
+    $begin=[datetime]$hostRow.StorageCoverageStart
+    $end=[datetime]$hostRow.EventWindowEnd
+    $month=$begin.Date.AddDays(1-$begin.Day)
+    $hostEvents=@($storageEvents | Where-Object ComputerName -eq $hostRow.ComputerName)
+    while ($month -le $end) {
+        $next=$month.AddMonths(1)
+        $from=if ($begin -gt $month) { $begin } else { $month }
+        $to=if ($end -lt $next) { $end } else { $next }
+        $group=@($hostEvents | Where-Object { $_.TimeCreated -ge $from -and $_.TimeCreated -lt $next -and $_.TimeCreated -le $end })
+        [pscustomobject]@{
+            ComputerName=$hostRow.ComputerName; Target=$hostRow.Target; Month=$month.ToString('yyyy-MM')
+            CoverageStart=$from; CoverageEnd=$to; CoverageDays=[math]::Round(($to-$from).TotalDays,2)
+            PartialMonth=($from -gt $month -or $to -lt $next)
+            StorageEvents=$group.Count
+            Disk51=@($group | Where-Object { $_.Provider -eq 'disk' -and $_.ID -eq 51 }).Count
+            Disk153=@($group | Where-Object { $_.Provider -eq 'disk' -and $_.ID -eq 153 }).Count
+            OtherStorageEvents=@($group | Where-Object { -not ($_.Provider -eq 'disk' -and $_.ID -in 51,153) }).Count
+            MigrationPeriod=if ($StorageMigrationDate -eq [datetime]::MinValue) {'Not specified'} elseif ($to -le $StorageMigrationDate) {'Before'} elseif ($from -ge $StorageMigrationDate) {'After'} else {'Mixed'}
+        }
+        $month=$next
+    }
+})
+Export-Report $monthly 'MonthlyStorageTrend.csv' @('ComputerName','Target','Month','CoverageStart','CoverageEnd','CoverageDays','PartialMonth','StorageEvents','Disk51','Disk153','OtherStorageEvents','MigrationPeriod')
 $health | Group-Object HealthStatus | Select-Object Name,Count | Format-Table -AutoSize | Out-Host
 $summary | Format-Table ComputerName,HealthStatus,OSHealth,StorageHealth,StorageEvents24h,PatchAgeDays -AutoSize | Out-Host
 Write-Host "Reports: $OutputPath"
