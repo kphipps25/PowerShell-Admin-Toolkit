@@ -1,6 +1,6 @@
 # Windows Server Health Audit
 
-Version 0.5 — diagnostic levels pilot. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
+Version 0.6 — SFC evidence and diagnostic progress pilot. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
 
 ## Diagnostic level comparison
 
@@ -131,3 +131,15 @@ Standard is default. Choose one level. Legacy -ScanHealth still performs DISM Sc
 Standard also reads current CBS.log and DISM.log and selected Kernel-General registry warning/error events. Log reads are bounded to the last 10,000 lines per file by default (-LogTailLines); up to 200 matching lines per file are exported. Compressed archives are not extracted. Historical log matches are warning evidence only, not proof of active corruption. Registry events are a limited indicator, not hive integrity verification. SFC output is interpreted in English and unknown results stay unknown. Driver enumeration is not a full integrity test. DiagnosticChecks.csv records output and status; CorruptionEvidence.csv includes matched lines. Missing logs are recorded as unavailable; zero matches are not proof of health. Keep outputs internal. Existing storage date filters and reports remain available; StartDate does not filter servicing log tails or registry event lookback.
 
 Version 0.5 has not been parser-tested or executed on live Windows by the authoring assistant. Pilot before wider use.
+
+## Version 0.6
+
+- SFC output parsing removes embedded NUL characters and normalizes multiline whitespace. Exit code zero alone never establishes file integrity.
+- Deep and Comprehensive collect timestamp-correlated CBS evidence after SFC, including DEPLOY [Pnp] Corrupt file entries and selected [SR] signatures. AffectedFiles.csv lists extracted paths or names; CommonAffectedFiles.csv groups names across servers. These are reported violations, not independently validated file hashes. Correlation is approximate; concurrent servicing may contribute entries. Current CBS and up to three recent uncompressed archives are searched; CABs are not extracted. Missing evidence does not negate SFC's result.
+- DriverIntegrityStatus is separate from ComponentStoreStatus and driver enumeration status. A clean DISM result does not override SFC violations. SFC violations remain Critical for triage regardless of driver name, not an automatic repair or rebuild recommendation.
+- OverallHealth is the preferred name; HealthStatus remains an identical compatibility column. Known Critical and Warning findings take precedence over incomplete checks. DiagnosticStatus separately indicates Complete, Incomplete, or Failed. Complete means requested checks produced recognized results, not proof of system integrity.
+- Live timestamped stage start/finish messages (not continuous native-command percent progress), stage timings in DiagnosticTimings.csv, per-host ElapsedSeconds and total console elapsed time.
+- New columns: OverallHealth, DiagnosticStatus, ElapsedSeconds, SfcEvidenceStatus, AffectedFileCount, AffectedDriverCount, DriverIntegrityStatus.
+- No changes to diagnostic mode switches, storage filters, or remediation restrictions. Standard remains default. No repair or reboot commands.
+- Version 0.6 has not been parser-tested or executed on Windows by the authoring assistant. Pilot on one host first.
+
