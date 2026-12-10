@@ -11,7 +11,7 @@ try {
         } | ForEach-Object {
             [pscustomobject]@{
                 ComputerName=$env:COMPUTERNAME; TimeCreated=$_.TimeCreated
-                ID=$_.Id; Provider=$_.ProviderName; Message=$_.Message
+                ID=$_.Id; Provider=$_.ProviderName; Level=$_.Level; RecordId=$_.RecordId; Message=$_.Message
             }
         }
 } catch {
