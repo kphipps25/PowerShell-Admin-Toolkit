@@ -1,6 +1,6 @@
 # Windows Server Health Audit
 
-Version 0.3 — cluster and storage triage pilot. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
+Version 0.4 — date-scoped storage trends pilot. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
 
 ## Quick start
 
@@ -54,3 +54,15 @@ StorageHealth.csv reports warning/error storage events over retained history and
 EventSummary.csv groups events by server/provider/ID/level with first/last dates. PatchErrorSummary.csv groups HRESULTs across servers. ManagementSummary.csv includes separate statuses and recent storage counts. Do not infer shared root cause solely from matching event IDs.
 
 No live execution of version 0.3 has been performed by the authoring assistant.
+
+## Version 0.4
+
+    .\Get-WindowsServerHealth.ps1 -ClusterName CLUSTER01 -StartDate '2026-10-01'
+    .\Get-WindowsServerHealth.ps1 -ClusterName CLUSTER01 -StartDate '2026-07-01' -StorageMigrationDate '2026-10-01'
+    .\Get-WindowsServerHealth.ps1 -ComputerName SERVER01 -StartDate '2026-10-01'
+
+Dates above are examples, not assumed migration dates. Use actual cutover dates for each cluster. StartDate overrides Days only for System event collection, including storage and shutdown history; patch history retains its independent Days lookback (default 365). Current DISM, inventory and patch-age checks are unaffected. StorageMigrationDate is optional and labels periods and counts before/after the cutoff, not physical storage attribution. If the collection starts after the migration, the before count is blank. Dates are interpreted in the target's local time; use consistent time zones for comparisons. 
+
+MonthlyStorageTrend.csv includes per-host monthly storage warning/error counts, disk 51/153 separately, coverage start/end and days, partial-month marker, and optional before/after/mixed migration period. Zero counts are generated only for months within observed retained coverage on successfully collected hosts; missing months mean unavailable evidence, not zero. Coverage describes the observed log window, not proof that all events were retained. StorageHealth.csv also shows requested and available event window and before/after counts where available. Counts are lower bounds if logs rolled over. Recent storage counts and classifications use only the selected event window; short windows without evidence remain Unknown where applicable. Use the same cutoffs and comparable coverage for comparisons. 
+
+No remediation or storage changes. Download all three scripts together. Version 0.4 has not been executed on live Windows by the authoring assistant; pilot on a single host before a cluster-wide run.
