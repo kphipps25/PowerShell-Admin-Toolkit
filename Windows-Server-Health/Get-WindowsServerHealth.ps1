@@ -6,6 +6,8 @@ Inventory Windows server health over PowerShell remoting; no automatic remediati
 [CmdletBinding()]
 param(
     [string[]]$ComputerName,
+    [string]$ClusterName,
+    [ValidateRange(1,1000000)][int]$StorageCritical24h=100,
     [string]$SearchBase,
     [ValidateRange(1,3650)][int]$Days=365,
     [ValidateRange(1,3650)][int]$StaleDays=60,
@@ -14,6 +16,12 @@ param(
     [switch]$ScanHealth
 )
 $ErrorActionPreference='Stop'
+if ($ClusterName) {
+    if ($ComputerName -or $SearchBase) { throw 'Use ClusterName alone, without ComputerName or SearchBase.' }
+    Import-Module FailoverClusters
+    $ComputerName=@(Get-ClusterNode -Cluster $ClusterName -ErrorAction Stop | Select-Object -ExpandProperty Name)
+    if (-not $ComputerName.Count) { throw 'No cluster nodes found.' }
+}
 if (-not $ComputerName) {
     Import-Module ActiveDirectory
     $ad=@{Filter='Enabled -eq $true -and OperatingSystem -like "*Windows Server*"'; Properties='DNSHostName'}
@@ -30,7 +38,7 @@ $patches=New-Object 'System.Collections.Generic.List[object]'
 $events=New-Object 'System.Collections.Generic.List[object]'
 $errors=New-Object 'System.Collections.Generic.List[object]'
 $remote={
-    param($days,$stale,$scan,$patchCode,$eventCode,$retention)
+    param($days,$stale,$scan,$patchCode,$eventCode,$retention,$storageThreshold)
     $ErrorActionPreference='Stop'
     $h=[ordered]@{
         ComputerName=$env:COMPUTERNAME; Target=''; CollectedAt=Get-Date
@@ -47,6 +55,10 @@ $remote={
         SystemLogMaxMB=$null; SystemLogMode=$null; SystemLogDays=$null
         ApplicationLogMaxMB=$null; ApplicationLogMode=$null; ApplicationLogDays=$null
         ApplicationLogOldest=$null; RetentionWarning=$null
+        ComponentStoreStatus='Unknown'; OSHealth='Unknown'; PatchHealth='Unknown'; StorageHealth='Unknown'; RetentionHealth='Unknown'
+        StorageEventsTotal=$null; StorageEvents24h=$null; StorageEvents7d=$null; StorageEvents30d=$null
+        StorageFirstEvent=$null; StorageLastEvent=$null; StorageDevices=''; StorageCoverageDays=$null
+        UnexpectedRestartEvents=$null
     }
     $errs=New-Object 'System.Collections.Generic.List[object]'
     function RecordError($check,$message) {
@@ -66,7 +78,7 @@ $remote={
         $q=Get-HotFix | Where-Object InstalledOn | Sort-Object InstalledOn -Descending | Select-Object -First 1
         if ($q) {
             $h.LastHotfix=$q.HotFixID; $h.LastHotfixDate=$q.InstalledOn
-            $h.PatchAgeDays=[int]((Get-Date)-$q.InstalledOn).TotalDays
+            $h.PatchAgeDays=[int]([math]::Max(0,((Get-Date).Date-([datetime]$q.InstalledOn).Date).Days))
             $h.PatchStale=$h.PatchAgeDays -ge $stale
         }
     } catch { RecordError 'Hotfix' $_.Exception.Message }
@@ -125,6 +137,25 @@ $remote={
     try {
         $e=@(& ([scriptblock]::Create($eventCode)) -Days $days)
         $h.EventCount=$e.Count
+        $now=Get-Date
+        $storage=@($e | Where-Object {
+            $_.Provider -match 'disk|ntfs|stor|volmgr|partmgr|iastor|vhd|nvme' -and
+            ($_.Level -in 1,2,3 -or ($_.Provider -eq 'disk' -and $_.ID -in 7,11,51,153,157))
+        } | Sort-Object TimeCreated)
+        $h.StorageEventsTotal=$storage.Count
+        $h.StorageEvents24h=@($storage | Where-Object TimeCreated -ge $now.AddHours(-24)).Count
+        $h.StorageEvents7d=@($storage | Where-Object TimeCreated -ge $now.AddDays(-7)).Count
+        $h.StorageEvents30d=@($storage | Where-Object TimeCreated -ge $now.AddDays(-30)).Count
+        if ($null -ne $h.SystemLogDays) { $h.StorageCoverageDays=[math]::Min($days,$h.SystemLogDays) }
+        $h.UnexpectedRestartEvents=@($e | Where-Object { ($_.ID -eq 41 -and $_.Provider -match 'Kernel-Power') -or ($_.ID -eq 6008 -and $_.Provider -eq 'EventLog') }).Count
+        if ($storage.Count) {
+            $h.StorageFirstEvent=$storage[0].TimeCreated
+            $h.StorageLastEvent=$storage[-1].TimeCreated
+            $devices=foreach ($item in $storage) {
+                foreach ($match in [regex]::Matches([string]$item.Message,'(?i)\\Device\\(?:Harddisk\d+(?:\\DR\d+)?|RaidPort\d+|HarddiskVolume\d+)|\bDisk\s+\d+\b|\\\\\?\\Volume\{[0-9a-f-]+\}')) { $match.Value }
+            }
+            $h.StorageDevices=(@($devices | Sort-Object -Unique) -join ';')
+        }
     } catch { RecordError 'System events' $_.Exception.Message }
     try {
         $h.DismMode=if ($scan) {'ScanHealth'} else {'CheckHealth'}
@@ -138,15 +169,23 @@ $remote={
         } finally { $ErrorActionPreference=$oldPreference }
     } catch { RecordError 'DISM' $_.Exception.Message }
     $critical=@(); $warning=@(); $unknown=@()
-    if ($h.DismExitCode -eq 1009 -or $h.DismExitCode -eq -2147023887 -or
-        $h.DismOutput -match '(?i)0x800703f1|configuration registry database is corrupt|component store is (repairable|not repairable)|component store corruption detected(?!\w)' -and
-        $h.DismOutput -notmatch '(?i)no component store corruption detected') {
-        $critical+='DISM reports corruption'
-    }
+    $osCritical=$false; $osWarning=$false
+    $h.ComponentStoreStatus=if ($h.DismExitCode -eq 1009 -or $h.DismExitCode -eq -2147023887 -or $h.DismOutput -match '(?i)configuration registry database is corrupt|0x800703f1') {'Registry error'}
+        elseif ($null -eq $h.DismExitCode -or $h.DismExitCode -ne 0) {'Unknown'}
+        elseif ($h.DismOutput -match '(?i)no component store corruption detected') {'No corruption detected'}
+        elseif ($h.DismOutput -match '(?i)component store (?:is not repairable|cannot be repaired)') {'Non-repairable'}
+        elseif ($h.DismOutput -match '(?i)component store is repairable') {if ($scan) {'Repairable'} else {'Repairable flag - unverified'}}
+        elseif ($h.DismOutput -match '(?i)component store corruption detected') {if ($scan) {'Corruption detected'} else {'Corruption flag - unverified'}}
+        else {'Unknown'}
+    if ($h.ComponentStoreStatus -in 'Registry error','Non-repairable','Repairable','Corruption detected') {
+        $critical+='DISM reports corruption or registry failure'; $osCritical=$true
+    } elseif ($h.ComponentStoreStatus -like '*unverified') {
+        $warning+='Recorded component store corruption flag; confirm with ScanHealth'; $osWarning=$true
+    } elseif ($h.ComponentStoreStatus -eq 'Unknown') { $unknown+='Component store state unknown' }
     if ($h.CorruptionErrorCount -gt 0) {
         if ($h.PatchStale -eq $true -or $h.LatestInstallResult -in 3,4,5) {
-            $critical+='Corruption-related update failures; investigate current servicing health'
-        } else { $warning+='Historical corruption-related update failures; verify resolution' }
+            $critical+='Corruption-related update failures; investigate current servicing health'; $osCritical=$true
+        } else { $warning+='Historical corruption-related update failures; verify resolution'; $osWarning=$true }
     }
     if ($h.PatchStale -eq $true) { $warning+='Hotfix age exceeds threshold' }
     if ($h.PendingReboot -eq $true) { $warning+='Pending reboot indicator' }
@@ -154,11 +193,20 @@ $remote={
     if ($h.PatchFailureCount -gt 0) { $warning+='Recorded update failures' }
     if ($null -ne $h.DismExitCode -and $h.DismExitCode -ne 0 -and -not $critical.Count) { $warning+='DISM returned nonzero exit code' }
     if ($null -eq $h.LastHotfixDate -or $null -eq $h.DismExitCode -or $null -eq $h.PatchFailureCount -or $errs.Count) { $unknown+='Incomplete collection or missing evidence' }
-    $h.DeepScanRecommended=(-not $scan -and ($critical.Count -gt 0 -or $h.PatchStale -eq $true -or $h.PatchFailureCount -gt 0 -or ($null -ne $h.DismExitCode -and $h.DismExitCode -ne 0)))
+    $h.OSHealth=if ($osCritical) {'Critical'} elseif ($h.ComponentStoreStatus -eq 'Unknown') {'Unknown'} elseif ($osWarning) {'Warning'} elseif ($h.ComponentStoreStatus -eq 'No corruption detected') {'No Issues Detected'} else {'Unknown'}
+    $h.PatchHealth=if ($null -eq $h.PatchFailureCount -or $null -eq $h.PatchStale) {'Unknown'} elseif ($h.CorruptionErrorCount -gt 0 -and ($h.PatchStale -or $h.LatestInstallResult -in 3,4,5)) {'Critical'} elseif ($h.PatchStale -or $h.PatchFailureCount -gt 0 -or $h.PendingReboot) {'Warning'} else {'No Issues Detected'}
+    $h.RetentionHealth=if ($h.RetentionWarning -eq $true) {'Warning'} elseif ($h.RetentionWarning -eq $false) {'No Issues Detected'} else {'Unknown'}
+    $h.StorageHealth=if ($null -eq $h.StorageEventsTotal) {'Unknown'} elseif ($h.StorageEvents24h -ge $storageThreshold) {'Critical'} elseif ($h.StorageEvents30d -gt 0) {'Warning'} elseif ($null -eq $h.StorageCoverageDays -or $h.StorageCoverageDays -lt 30) {'Unknown'} else {'No Issues Detected'}
+    if ($h.StorageHealth -eq 'Critical') { $critical+='Recent storage event count exceeds triage threshold' }
+    elseif ($h.StorageHealth -eq 'Warning') { $warning+='Storage warning/error events in last 30 days' }
+    elseif ($h.StorageHealth -eq 'Unknown') { $unknown+='Insufficient storage event evidence' }
+    if ($h.PatchHealth -eq 'Unknown' -or $h.RetentionHealth -eq 'Unknown') { $unknown+='Incomplete patch or retention evidence' }
+    $h.DeepScanRecommended=(-not $scan -and ($osCritical -or $osWarning -or $h.PatchStale -eq $true -or $h.PatchFailureCount -gt 0 -or ($null -ne $h.DismExitCode -and $h.DismExitCode -ne 0)))
     $h.HealthStatus=if ($critical.Count) {'Critical'} elseif ($unknown.Count) {'Unknown'} elseif ($warning.Count) {'Warning'} else {'No Issues Detected'}
     $h.HealthReasons=(($critical+$warning+$unknown) -join '; ')
     $actions=@()
-    if ($critical.Count) { $actions+='Prioritize OS servicing investigation; preserve logs and verify backup' }
+    if ($osCritical) { $actions+='Prioritize OS servicing investigation; preserve logs and verify backup' }
+    if ($h.StorageHealth -in 'Critical','Warning') { $actions+='Review storage event timestamps and devices with storage team; verify incident resolution' }
     if ($h.DeepScanRecommended) { $actions+='Schedule targeted ScanHealth' }
     if ($h.PatchStale -eq $true) { $actions+='Compare against SCCM compliance' }
     if ($h.PendingReboot -eq $true) { $actions+='Review reboot requirement in approved window' }
@@ -174,7 +222,7 @@ $remote={
 foreach ($target in $ComputerName) {
     Write-Host "Auditing $target"
     try {
-        $r=Invoke-Command -ComputerName $target -ScriptBlock $remote -ArgumentList $Days,$StaleDays,([bool]$ScanHealth),$patchCode,$eventCode,$RetentionDays
+        $r=Invoke-Command -ComputerName $target -ScriptBlock $remote -ArgumentList $Days,$StaleDays,([bool]$ScanHealth),$patchCode,$eventCode,$RetentionDays,$StorageCritical24h
         $r.Health.Target=$target
         $health.Add($r.Health)
         foreach ($p in $r.Patches) { $patches.Add($p) }
@@ -186,7 +234,7 @@ foreach ($target in $ComputerName) {
     }
 }
 # Normalize columns even if first target fails.
-$columns='ComputerName','Target','CollectedAt','Status','OS','Build','Manufacturer','Model','LastBoot','FreeGB','LastHotfix','LastHotfixDate','PatchAgeDays','PatchStale','PendingReboot','CcmExecStatus','SystemLogOldest','UpdateHistoryOldest','ComponentsLastWrite','ComponentsBytes','DismMode','DismExitCode','DismOutput','PatchFailureCount','EventCount','CollectionErrors','HealthStatus','HealthReasons','RecommendedAction','DeepScanRecommended','UptimeDays','FirstPatchFailure','LastPatchFailure','ConsecutiveFailures','CorruptionErrorCount','CorruptionErrorCodes','LatestInstallResult','SystemLogMaxMB','SystemLogMode','SystemLogDays','ApplicationLogMaxMB','ApplicationLogMode','ApplicationLogDays','ApplicationLogOldest','RetentionWarning'
+$columns='ComputerName','Target','CollectedAt','Status','OS','Build','Manufacturer','Model','LastBoot','FreeGB','LastHotfix','LastHotfixDate','PatchAgeDays','PatchStale','PendingReboot','CcmExecStatus','SystemLogOldest','UpdateHistoryOldest','ComponentsLastWrite','ComponentsBytes','DismMode','DismExitCode','DismOutput','PatchFailureCount','EventCount','CollectionErrors','HealthStatus','HealthReasons','RecommendedAction','DeepScanRecommended','UptimeDays','FirstPatchFailure','LastPatchFailure','ConsecutiveFailures','CorruptionErrorCount','CorruptionErrorCodes','LatestInstallResult','SystemLogMaxMB','SystemLogMode','SystemLogDays','ApplicationLogMaxMB','ApplicationLogMode','ApplicationLogDays','ApplicationLogOldest','RetentionWarning','ComponentStoreStatus','OSHealth','PatchHealth','StorageHealth','RetentionHealth','StorageEventsTotal','StorageEvents24h','StorageEvents7d','StorageEvents30d','StorageFirstEvent','StorageLastEvent','StorageDevices','StorageCoverageDays','UnexpectedRestartEvents'
 function Export-Report($items,$name,$fields) {
     $path=Join-Path $OutputPath $name
     if ($items.Count) { $items | Select-Object $fields | Export-Csv $path -NoTypeInformation -Encoding UTF8 }
@@ -194,12 +242,23 @@ function Export-Report($items,$name,$fields) {
 }
 Export-Report $health 'ServerHealth.csv' $columns
 Export-Report $patches 'PatchFailures.csv' @('ComputerName','Date','Title','ResultCode','HResult','ClientApplicationID')
-Export-Report $events 'SystemEvents.csv' @('ComputerName','TimeCreated','ID','Provider','Message')
+Export-Report $events 'SystemEvents.csv' @('ComputerName','TimeCreated','ID','Provider','Level','RecordId','Message')
 Export-Report $errors 'CollectionErrors.csv' @('ComputerName','Check','Error')
 Export-Report @($health | Where-Object HealthStatus -eq 'Critical') 'CriticalServers.csv' $columns
 Export-Report @($health | Where-Object DeepScanRecommended -eq $true) 'DeepScanCandidates.csv' $columns
-$summary=@($health | Select-Object ComputerName,Target,HealthStatus,PatchAgeDays,CorruptionErrorCount,PendingReboot,SystemLogDays,ApplicationLogDays,HealthReasons,RecommendedAction)
-Export-Report $summary 'ManagementSummary.csv' @('ComputerName','Target','HealthStatus','PatchAgeDays','CorruptionErrorCount','PendingReboot','SystemLogDays','ApplicationLogDays','HealthReasons','RecommendedAction')
+$summary=@($health | Select-Object ComputerName,Target,HealthStatus,OSHealth,PatchHealth,StorageHealth,RetentionHealth,ComponentStoreStatus,PatchAgeDays,CorruptionErrorCount,StorageEvents24h,StorageEvents7d,StorageEvents30d,PendingReboot,SystemLogDays,ApplicationLogDays,HealthReasons,RecommendedAction)
+Export-Report $summary 'ManagementSummary.csv' @('ComputerName','Target','HealthStatus','OSHealth','PatchHealth','StorageHealth','RetentionHealth','ComponentStoreStatus','PatchAgeDays','CorruptionErrorCount','StorageEvents24h','StorageEvents7d','StorageEvents30d','PendingReboot','SystemLogDays','ApplicationLogDays','HealthReasons','RecommendedAction')
+$storageFields=@('ComputerName','Target','StorageHealth','StorageEventsTotal','StorageEvents24h','StorageEvents7d','StorageEvents30d','StorageFirstEvent','StorageLastEvent','StorageDevices','StorageCoverageDays','UnexpectedRestartEvents')
+Export-Report $health 'StorageHealth.csv' $storageFields
+$eventSummary=@($events | Group-Object ComputerName,Provider,ID,Level | ForEach-Object {
+    $g=$_.Group | Sort-Object TimeCreated
+    [pscustomobject]@{ComputerName=$g[0].ComputerName; Provider=$g[0].Provider; ID=$g[0].ID; Level=$g[0].Level; Count=$_.Count; FirstEvent=$g[0].TimeCreated; LastEvent=$g[-1].TimeCreated}
+})
+Export-Report $eventSummary 'EventSummary.csv' @('ComputerName','Provider','ID','Level','Count','FirstEvent','LastEvent')
+$errorSummary=@($patches | Group-Object HResult | ForEach-Object {
+    [pscustomobject]@{HResult=$_.Name; Count=$_.Count; ServerCount=@($_.Group | Select-Object -ExpandProperty ComputerName -Unique).Count; Servers=(@($_.Group | Select-Object -ExpandProperty ComputerName -Unique) -join ';')}
+})
+Export-Report $errorSummary 'PatchErrorSummary.csv' @('HResult','Count','ServerCount','Servers')
 $health | Group-Object HealthStatus | Select-Object Name,Count | Format-Table -AutoSize | Out-Host
-$summary | Format-Table ComputerName,HealthStatus,PatchAgeDays,CorruptionErrorCount -AutoSize | Out-Host
+$summary | Format-Table ComputerName,HealthStatus,OSHealth,StorageHealth,StorageEvents24h,PatchAgeDays -AutoSize | Out-Host
 Write-Host "Reports: $OutputPath"
