@@ -2,6 +2,36 @@
 
 Version 0.5 — diagnostic levels pilot. Windows PowerShell 5.1, elevated authorized account, WinRM to targets; AD RSAT module only for automatic discovery. Intended for Windows Server 2016/2019/2022/2025; validate on your builds before wider use.
 
+## Diagnostic level comparison
+
+✓ = included; — = not performed.
+
+| Diagnostic | Standard | Deep | Comprehensive |
+|---|:---:|:---:|:---:|
+| OS version and build | ✓ | ✓ | ✓ |
+| Patch failure history | ✓ | ✓ | ✓ |
+| Registry corruption error codes | ✓ | ✓ | ✓ |
+| DISM CheckHealth | ✓ | — | — |
+| DISM ScanHealth | — | ✓ | ✓ |
+| CBS.log analysis | ✓ | ✓ | ✓ |
+| DISM.log analysis | ✓ | ✓ | ✓ |
+| Registry-related events | ✓ | ✓ | ✓ |
+| COMPONENTS hive metadata | ✓ | ✓ | ✓ |
+| Storage error analysis | ✓ | ✓ | ✓ |
+| Monthly storage trends | ✓ | ✓ | ✓ |
+| Unexpected shutdowns | ✓ | ✓ | ✓ |
+| Pending reboots | ✓ | ✓ | ✓ |
+| Event log retention | ✓ | ✓ | ✓ |
+| Historical CBS text logs | — | ✓ | ✓ |
+| SFC system file verification | — | ✓ | ✓ |
+| SCCM WUAHandler.log | — | ✓ | ✓ |
+| SCCM UpdatesHandler.log | — | ✓ | ✓ |
+| CHKDSK read-only | — | — | ✓ |
+| WMI repository verification | — | — | ✓ |
+| Driver store enumeration | — | — | ✓ |
+
+Standard is the default for routine audits. Deep is for suspected OS corruption. Comprehensive is intended for targeted troubleshooting during an approved low-activity window. No mode initiates repairs or reboots.
+
 ## Quick start
 
 Keep all three scripts in the same directory. From an administrative jump box:
