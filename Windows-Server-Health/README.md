@@ -143,3 +143,7 @@ Version 0.5 has not been parser-tested or executed on live Windows by the author
 - No changes to diagnostic mode switches, storage filters, or remediation restrictions. Standard remains default. No repair or reboot commands.
 - Version 0.6 has not been parser-tested or executed on Windows by the authoring assistant. Pilot on one host first.
 
+
+## Version 0.6.1 hotfix
+
+Restores the truncated post-SFC CBS evidence block responsible for the v0.6 parser error near WUAHandler.log. No change to diagnostic modes or remediation restrictions. Download the updated main script. Windows parser and live execution validation remain pending.
