@@ -147,3 +147,7 @@ Version 0.5 has not been parser-tested or executed on live Windows by the author
 ## Version 0.6.1 hotfix
 
 Restores the truncated post-SFC CBS evidence block responsible for the v0.6 parser error near WUAHandler.log. No change to diagnostic modes or remediation restrictions. Download the updated main script. Windows parser and live execution validation remain pending.
+
+## Version 0.6.2
+
+Removed duplicate trailing script fragments accidentally introduced during v0.6 generation. The intended script ends after the total elapsed-time message. Source structure reviewed; native PowerShell parser and live validation still pending. Download the main script again; helpers unchanged.
