@@ -28,7 +28,7 @@ if (@(@($Standard,$Deep,$Comprehensive) | Where-Object { $_.IsPresent }).Count -
 if ($Standard -and $ScanHealth) { throw 'Use Deep or ScanHealth without Standard.' }
 $mode=if ($Comprehensive) {'Comprehensive'} elseif ($Deep) {'Deep'} elseif ($ScanHealth) {'LegacyScanHealth'} else {'Standard'}
 $runScan=($Deep -or $Comprehensive -or $ScanHealth)
-Write-Host "Windows Server Health Audit v0.6 - $mode"
+Write-Host "Windows Server Health Audit v0.6.1 - $mode"
 if ($Comprehensive) { Write-Warning 'Comprehensive runs SFC verification, CHKDSK read-only, WMI verification and driver enumeration sequentially. Use an approved low-activity window.' }
 if ($ClusterName) {
     if ($ComputerName -or $SearchBase) { throw 'Use ClusterName alone, without ComputerName or SearchBase.' }
@@ -311,7 +311,28 @@ $remote={
                         $matchesFound.Add([pscustomobject]@{ComputerName=$env:COMPUTERNAME; Source='Post-SFC CBS'; Path=$log.FullName; Text=$line.Line})
                     }
                     $filePath=$null
-                    if ($line.Line -match '(?i)DEPLOY\s+\[Pnp\]\s+Corrupt file:\s*(.+?)\s*
+                    if ($line.Line -match '(?i)DEPLOY\s+\[Pnp\]\s+Corrupt file:\s*(.+)') {
+                        $filePath=$Matches[1].Trim()
+                    } elseif ($line.Line -match '(?i)\[SR\].*?Cannot repair member file.*?"([^"]+)"') {
+                        $filePath=$Matches[1]
+                    }
+                    if ($filePath) {
+                        $fileName=Split-Path -Path $filePath -Leaf
+                        $type=if ($fileName -match '(?i)\.sys$') {'Driver'} else {'Other'}
+                        $filesFound.Add([pscustomobject]@{ComputerName=$env:COMPUTERNAME; FileName=$fileName; FilePath=$filePath; FileType=$type; TimeCreated=$stamp; Source=$log.FullName; Text=$line.Line})
+                    }
+                }
+            }
+            $h.AffectedFileCount=@($filesFound | Select-Object -ExpandProperty FilePath -Unique).Count
+            $h.AffectedDriverCount=@($filesFound | Where-Object FileType -eq 'Driver' | Select-Object -ExpandProperty FilePath -Unique).Count
+            $h.DriverIntegrityStatus=if ($h.AffectedDriverCount -gt 0) {'Violations reported'} else {'No named driver violations found'}
+            $h.SfcEvidenceStatus=if ($evidenceCount -gt 0) {'Matches found'} elseif ($h.SfcStatus -eq 'Violations detected') {'Violations reported; evidence not located'} else {'No matching entries'}
+            AddDiagnostic 'Post-SFC CBS evidence' $h.SfcEvidenceStatus $null ("Matches: $evidenceCount; exported up to 1000; named files: $($h.AffectedFileCount). Time correlation is not proof of exclusive SFC attribution; CAB archives not extracted.")
+        } catch {
+            $h.SfcEvidenceStatus='Unknown'
+            RecordError 'Post-SFC CBS evidence' $_.Exception.Message
+            AddDiagnostic 'Post-SFC CBS evidence' 'Unknown' $null $_.Exception.Message
+        } finally { EndStep 'Post-SFC CBS evidence' $clock }
         foreach ($name in 'WUAHandler.log','UpdatesHandler.log') {
             ReadEvidence "$env:windir\CCM\Logs\$name" "$pattern|(?i)0x80070522|0x800f081f|0x8007000d" "SCCM $name"
         }
